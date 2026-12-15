@@ -122,25 +122,36 @@ function setUpTabs() {
 }
 
 // ---- 画像 ----
+// 読み込み中に別の復元や編集を始めたら、その前の JSON で置き換えない。
+let importRevision = 0;
+let workspaceRevision = 0;
+
 async function handleFiles(fileList) {
+  const target = workspaceRevision;
   const added = [];
   for (const file of fileList) {
     if (!file.type.startsWith("image/")) continue;
-    const buf = await file.arrayBuffer();
-    const exif = await readExifGps(buf).catch(() => null);
-    const url = URL.createObjectURL(file);
+    importRevision++;
+    let url;
     try {
+      const buf = await file.arrayBuffer();
+      const exif = await readExifGps(buf).catch(() => null);
+      if (workspaceRevision !== target) return;
+      url = URL.createObjectURL(file);
       const img = await loadImage(url);
+      if (workspaceRevision !== target) return;
       added.push(addImage(file.name, img, exif));
     } catch {
+      if (workspaceRevision !== target) return;
       log(t("error.imageLoad", { name: file.name }));
     } finally {
-      URL.revokeObjectURL(url);
+      if (url) URL.revokeObjectURL(url);
     }
   }
-  if (added.length) {
-    selectImage(added[0].id);
-    showMarking(added[0]);
+  const first = added.find((im) => state.images.includes(im));
+  if (first) {
+    selectImage(first.id);
+    showMarking(first);
   }
 }
 
@@ -198,6 +209,7 @@ function removeImage(meta) {
   const n = state.logos.filter((l) => l.imageId === meta.id).length;
   const msg = n ? t("image.confirmRemoveWithLogos", { name: meta.name, n }) : t("image.confirmRemove", { name: meta.name });
   if (!window.confirm(msg)) return;
+  importRevision++;
   state.logos.filter((l) => l.imageId === meta.id).forEach((l) => (l.deleted = true));
   state.logos = state.logos.filter((l) => l.imageId !== meta.id);
   state.images = state.images.filter((im) => im.id !== meta.id);
@@ -211,6 +223,7 @@ function removeImage(meta) {
 }
 
 function showMarking(meta) {
+  importRevision++;
   openMarking(meta, {
     suggest: (canvasEl) => {
       const d = canvasEl.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, canvasEl.width, canvasEl.height);
@@ -373,6 +386,7 @@ function renderMarkedLogos() {
 function removeLogo(logo) {
   const im = imageOf(logo);
   if (!window.confirm(t("marked.confirmRemove", { image: im ? im.name : "", text: logoTitle(logo) }))) return;
+  importRevision++;
   logo.deleted = true;
   state.logos = state.logos.filter((l) => l !== logo);
   if (state.activeLogoId === logo.id) state.activeLogoId = state.logos[0] ? state.logos[0].id : null;
@@ -767,22 +781,27 @@ importJSONInput.addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = "";
   if (!file) return;
+  const revision = ++importRevision;
   try {
-    const ws = sanitizeWorkspace(JSON.parse(await file.text()));
-    await restoreWorkspace(ws);
-    log(t("import.done"));
+    const text = await file.text();
+    if (revision !== importRevision) return;
+    await restoreWorkspace(sanitizeWorkspace(JSON.parse(text)), revision);
+    if (revision === importRevision) log(t("import.done"));
   } catch (err) {
+    if (revision !== importRevision) return;
     window.alert(t("import.failed", { message: err && err.code ? err.code : errorMessage(err) }));
   }
 });
 
-async function restoreWorkspace(ws) {
+async function restoreWorkspace(ws, revision) {
   const images = [];
   for (const im of ws.images) {
     const img = await loadImage(im.dataUrl);
+    if (revision !== importRevision) return;
     images.push({ im, img });
   }
   state.logos.forEach((l) => (l.deleted = true));
+  workspaceRevision++;
   state.images = [];
   state.logos = [];
   state.activeLogoId = null;
