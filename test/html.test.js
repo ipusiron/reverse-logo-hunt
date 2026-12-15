@@ -96,3 +96,38 @@ test("タブは tablist・tab・tabpanel の対応がそろう", () => {
     assert.match(html, new RegExp(`id="${ctrl}" class="tab[^"]*" role="tabpanel" aria-labelledby="${btn}"`));
   }
 });
+
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../js/main.js", import.meta.url), "utf8");
+const start = source.indexOf("importJSONInput.addEventListener");
+const end = source.indexOf("async function restoreWorkspace", start);
+
+test("先に選んだ JSON の遅い応答や失敗で、新しい作業を上書きしない", async () => {
+  let read;
+  const results = [];
+  const env = {
+    importRevision: 0,
+    importJSONInput: { addEventListener(_, handler) { read = (text) => handler({ target: { files: [{ text }] } }); } },
+    sanitizeWorkspace: (value) => value,
+    restoreWorkspace: (value) => results.push(value),
+    log() {}, t() {}, errorMessage() {}, window: { alert() { results.push("error"); } },
+  };
+  vm.runInNewContext(source.slice(start, end), env);
+  const delayed = Promise.withResolvers();
+  const stale = read(() => delayed.promise);
+  await read(() => "2");
+  delayed.resolve("1");
+  await stale;
+  const failed = Promise.withResolvers();
+  const old = read(() => failed.promise);
+  await read(() => "3");
+  failed.reject(new Error());
+  await old;
+  assert.deepEqual(results, [2, 3]);
+});
+
+test("画像復元中はデコード後にも最新の作業か確かめ、削除時は復元を打ち切る", () => {
+  assert.match(source.slice(end), /await loadImage\(im.dataUrl\);\s*if \(revision !== importRevision\) return/);
+  assert.match(source, /if \(!window.confirm\(msg\)\) return;\s*importRevision\+\+/);
+});
